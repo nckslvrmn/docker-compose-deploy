@@ -8,7 +8,7 @@ The action runs `docker compose up` on the self-hosted runner, which executes di
 
 ## Prerequisites
 
-- A self-hosted GitHub Actions runner registered to your repo or org, running on the target host with Docker socket access. See [github-multi-runner](https://github.com/youruser/github-multi-runner) for a ready-made setup.
+- A self-hosted GitHub Actions runner registered to your repo or org, running on the target host with Docker socket access. See [github-multi-runner](https://github.com/nckslvrmn/github-multi-runner) for a ready-made setup.
 - Docker on the runner host. Docker Compose v2 is installed automatically by this action.
 
 ## Usage
@@ -23,7 +23,7 @@ jobs:
     runs-on: [self-hosted]
     steps:
       - uses: actions/checkout@v4
-      - uses: youruser/docker-compose-deploy@main
+      - uses: nckslvrmn/docker-compose-deploy@main
         env:
           DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
           API_KEY: ${{ secrets.API_KEY }}
@@ -34,7 +34,7 @@ Environment variables set on the action step are available to Docker Compose for
 ```yaml
 services:
   app:
-    image: ghcr.io/youruser/app:latest
+    image: ghcr.io/nckslvrmn/app:latest
     environment:
       - DB_PASSWORD=${DB_PASSWORD}
       - API_KEY=${API_KEY}
@@ -48,6 +48,13 @@ Secrets are never written to the compose file. They are injected at deploy time 
 |---|---|---|---|
 | `file` | No | `docker-compose.yml` | Path to the compose file |
 | `args` | No | — | Additional arguments passed to `docker compose up` |
+| `wait` | No | `true` | Pass `--wait` so the job fails when a service doesn't reach running or healthy. Set to `false` for stacks with one-shot services that exit on purpose |
+| `wait-timeout` | No | `300` | Seconds to wait for services when `wait` is enabled |
+| `prune` | No | `true` | Run `docker image prune -f` after a successful deploy. This removes every dangling image on the host, including ones from other stacks |
+
+## Bind mounts
+
+When the runner runs in a container with the host's Docker socket mounted, as with github-multi-runner, use absolute host paths or named volumes for bind mounts. Compose resolves a relative path like `./config.yml` to the checkout path inside the runner container, and the host's Docker daemon looks for that path on the host, where it doesn't exist. For a single file, the daemon creates an empty directory there instead.
 
 ## Project name
 
@@ -83,12 +90,12 @@ To deploy multiple compose files as separate stacks, use the action once per fil
 ```yaml
 steps:
   - uses: actions/checkout@v4
-  - uses: youruser/docker-compose-deploy@main
+  - uses: nckslvrmn/docker-compose-deploy@main
     with:
       file: infra/docker-compose.yml
     env:
       DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
-  - uses: youruser/docker-compose-deploy@main
+  - uses: nckslvrmn/docker-compose-deploy@main
     with:
       file: services/app/docker-compose.yml
     env:
@@ -115,14 +122,27 @@ networks:
 
 The infrastructure repo and each service repo each have their own workflow. Deployments are fully independent.
 
-## Triggering on image publish
+## Deploying after an image build
 
-To deploy automatically when a new image is pushed to GHCR, use the `registry_package` event:
+Build the image on a hosted runner and deploy in a second job that `needs` it:
 
 ```yaml
-on:
-  registry_package:
-    types: [published]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      # build and push to GHCR
+  deploy:
+    needs: build
+    runs-on: [self-hosted]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: nckslvrmn/docker-compose-deploy@main
+        env:
+          APP_VERSION: ${{ github.ref_name }}
 ```
 
-This fires the workflow the moment a new image version is available, before any polling interval would catch it.
+A separate workflow triggered by `registry_package` won't run when the image is pushed with the workflow's `GITHUB_TOKEN`, because events created by `GITHUB_TOKEN` don't start new workflow runs.
